@@ -1,0 +1,62 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# one deploy at a time (shared server with xizmatdamiz-ui)
+concurrency:
+  group: xizmatdamiz-deploy
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Renderer syntax
+        run: node --check renderer/server.mjs
+      - name: Shell scripts
+        run: for f in scripts/*.sh; do sh -n "$f"; done
+      - name: Compose file
+        run: |
+          mkdir -p /tmp/c/ui /tmp/c/backend && cp -r renderer /tmp/c/backend/ && cp deploy/docker-compose.yml /tmp/c/ && touch /tmp/c/xizmat.env
+          docker compose -f /tmp/c/docker-compose.yml config -q
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+
+      - name: Upload
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          tar -c --exclude=.git --exclude=.github . |
+            ssh -o BatchMode=yes "root@$HOST" 'set -e; D=/srv/apps/xizmatdamiz24; rm -rf $D/backend.new; mkdir -p $D/backend.new; tar -x --no-same-owner -C $D/backend.new; rm -rf $D/backend.old; [ -d $D/backend ] && mv $D/backend $D/backend.old; mv $D/backend.new $D/backend; cp $D/docker-compose.yml $D/docker-compose.yml.prev 2>/dev/null || true; cp $D/backend/deploy/docker-compose.yml $D/docker-compose.yml'
+
+      - name: Build & restart renderer and cron
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          ssh -o BatchMode=yes "root@$HOST" 'set -e; cd /srv/apps/xizmatdamiz24; docker compose config -q; docker compose build -q renderer; docker compose up -d renderer cron'
+
+      - name: Health check
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          sleep 5
+          ssh -o BatchMode=yes "root@$HOST" 'cd /srv/apps/xizmatdamiz24; for s in renderer cron xizmatdamiz24; do st=$(docker compose ps --format "{{.State}}" $s); echo "$s: $st"; [ "$st" = "running" ] || exit 1; done'

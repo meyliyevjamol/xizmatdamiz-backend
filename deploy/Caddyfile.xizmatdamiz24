@@ -1,0 +1,12 @@
+# Site blocks for /srv/apps/Caddyfile (shared Caddy). Edit that file IN PLACE (it is a single-file
+# bind mount: sed -i / perl -i swap the inode and the container keeps the old copy), then reload:
+#   docker exec <caddy-container> caddy reload --config /etc/caddy/Caddyfile
+
+xizmatdamiz24.uz {
+	encode gzip zstd
+	reverse_proxy xizmatdamiz24:3000
+}
+
+www.xizmatdamiz24.uz {
+	redir https://xizmatdamiz24.uz{uri} permanent
+}

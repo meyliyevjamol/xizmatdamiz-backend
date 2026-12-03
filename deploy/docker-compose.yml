@@ -1,0 +1,55 @@
+# Server: /srv/apps/xizmatdamiz24
+#   ui/        <- xizmatdamiz-ui (Next.js site: pages, API, Telegram bot, Prisma migrations)
+#   backend/   <- xizmatdamiz-backend (this repo: renderer, compose, Caddy, scripts)
+#   xizmat.env <- secrets (never in git), uploads/ <- user files
+# Shared postgres "db" and Caddy live in the /srv/apps stack (network apps_default).
+services:
+  xizmatdamiz24:
+    build: ./ui
+    restart: unless-stopped
+    env_file: xizmat.env
+    environment:
+      UPLOAD_DIR: /app/uploads
+      RENDERER_URL: http://xizmatdamiz24-renderer:3100
+    volumes:
+      - ./uploads:/app/uploads
+    mem_limit: 768m
+    networks:
+      web:
+        aliases: [xizmatdamiz24]
+
+  # Headless Chromium: prints PDFs / PNGs of invitations (internal only, no public port)
+  renderer:
+    build: ./backend/renderer
+    restart: unless-stopped
+    env_file: xizmat.env
+    environment:
+      APP_ORIGIN: http://xizmatdamiz24:3000
+    init: true
+    ipc: host
+    mem_limit: 1g
+    networks:
+      web:
+        aliases: [xizmatdamiz24-renderer]
+
+  # Bot follow-ups (24 h / 4 days): pings /api/cron every 10 minutes
+  cron:
+    image: curlimages/curl:8.10.1
+    restart: unless-stopped
+    env_file: xizmat.env
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        KEY=$$(printf 'cron:%s' "$$AUTH_SECRET" | sha256sum | cut -d' ' -f1)
+        sleep 60
+        while true; do
+          curl -s -m 120 -X POST -H "x-cron-key: $$KEY" http://xizmatdamiz24:3000/api/cron; echo
+          sleep 600
+        done
+    mem_limit: 32m
+    networks: [web]
+
+networks:
+  web:
+    external: true
+    name: apps_default
